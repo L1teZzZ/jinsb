@@ -1,10 +1,10 @@
-// FallingIcons — падение и возврат иконок при встряхивании iPhone
+// FallingIcons — падение и возврат иконок по двойному тапу по обоям
 
 let icons = [];
 let isFallen = false;
 let isAnimating = false;
+let lastTapTime = 0;
 
-// Собираем все видимые иконки рабочего стола в массив
 hook("SBIconView", "didMoveToWindow", (self, orig) => {
     orig();
     if (!icons.includes(self)) {
@@ -12,15 +12,13 @@ hook("SBIconView", "didMoveToWindow", (self, orig) => {
     }
 });
 
-// Функция запуска падения или возврата
 function toggleGravity() {
     if (!pref("enabled") || isAnimating || icons.length === 0) return;
     isAnimating = true;
 
-    const steps = 25; // 0.5 сек на анимацию
+    const steps = 25;
 
     if (!isFallen) {
-        // Падаем вниз
         icons.forEach((icon) => {
             const delay = Math.random() * 0.25;
             const maxTy = 480 + Math.random() * 140;
@@ -29,7 +27,7 @@ function toggleGravity() {
             after(delay, () => {
                 for (let i = 1; i <= steps; i++) {
                     after(i * 0.02, () => {
-                        const progress = (i / steps) * (i / steps); // ускорение падения
+                        const progress = (i / steps) * (i / steps);
                         const ty = maxTy * progress;
                         const angle = maxAngle * progress;
                         const cos = Math.cos(angle);
@@ -45,7 +43,6 @@ function toggleGravity() {
             isAnimating = false;
         });
     } else {
-        // Возвращаем все иконки в сетку
         icons.forEach((icon) => {
             icon.setTransform_([1, 0, 0, 1, 0, 0]);
         });
@@ -54,13 +51,17 @@ function toggleGravity() {
     }
 }
 
-// Перехват жеста встряхивания (UIEventSubtypeMotionShake == 1)
-function handleShake(self, orig, motion, event) {
-    orig(motion, event);
-    if (motion === 1) {
+// Ловим двойной тап по пустому месту экрана (таймаут 350 мс между нажатиями)
+function handleTouch(self, orig, touches, event) {
+    orig(touches, event);
+    const now = Date.now();
+    if (now - lastTapTime < 350) {
+        lastTapTime = 0;
         toggleGravity();
+    } else {
+        lastTapTime = now;
     }
 }
 
-hook("UIWindow", "motionEnded_withEvent_", handleShake);
-hook("SBHomeScreenWindow", "motionEnded_withEvent_", handleShake);
+hook("SBIconScrollView", "touchesEnded_withEvent_", handleTouch);
+hook("SBRootFolderView", "touchesEnded_withEvent_", handleTouch);
