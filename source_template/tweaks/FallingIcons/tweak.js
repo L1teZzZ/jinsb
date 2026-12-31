@@ -1,31 +1,28 @@
-// FallingIcons — 120 FPS, границы экрана iPhone 17 и перетаскивание/бросок пальцем
+// FallingIcons — безопасная физика (45 FPS с авто-сном) и точный пол над доком
 
 let bodies = [];
 let isFallen = false;
 let loopRunning = false;
 let lastTapTime = 0;
 
-// Физические константы под 120 FPS (шаг 8.3 мс)
-const FPS_DT = 0.0083;
-const GRAVITY = 0.24;      // плавное притяжение на 120 Гц
-const BOUNCE = 0.45;       // упругость отскока от краёв экрана
-const FRICTION = 0.985;    // сопротивление воздуха
+// Безопасные параметры (45 FPS вместо 120 FPS, чтобы не грузить SpringBoard)
+const FPS_DT = 0.022;
+const GRAVITY = 1.4;
+const BOUNCE = 0.4;
+const FRICTION = 0.96;
 
-// Размеры экрана iPhone 17 в поинтах (393 x 852) с учётом отступов от краёв и дока
+// Границы экрана iPhone 17 (в поинтах)
 const SCREEN_W = 393;
-const SCREEN_H = 852;
-const MARGIN_X = 12;
-const TOP_LIMIT = 55;      // не залетаем под Dynamic Island
-const BOTTOM_LIMIT = 740;  // не проваливаемся за нижний край / док
+const MARGIN_X = 16;
+const TOP_LIMIT = 65;      // ниже Dynamic Island
+const FLOOR_LIMIT = 685;   // ровно над доком (ниже не провалится ни одна иконка)
 
-// Универсальное чтение CGPoint (массив [x, y] или объект {x, y})
 function readPoint(pt) {
     if (!pt) return { x: 0, y: 0 };
     if (Array.isArray(pt)) return { x: Number(pt[0]) || 0, y: Number(pt[1]) || 0 };
     return { x: Number(pt.x) || 0, y: Number(pt.y) || 0 };
 }
 
-// Универсальное чтение CGRect ([[x, y], [w, h]] или {origin, size})
 function readRect(r) {
     if (!r) return { x: 0, y: 0, w: 60, h: 60 };
     if (Array.isArray(r)) {
@@ -38,7 +35,6 @@ function readRect(r) {
     return { x: o.x, y: o.y, w: s.x || 60, h: s.y || 60 };
 }
 
-// Включаем/выключаем свайп страниц рабочего стола, чтобы он не мешал таскать иконки
 function setHomeScrollEnabled(enabled) {
     const scrolls = views("SBIconScrollView");
     if (!scrolls) return;
@@ -47,15 +43,23 @@ function setHomeScrollEnabled(enabled) {
     }
 }
 
+function wakeLoop() {
+    if (!loopRunning && isFallen && pref("enabled")) {
+        loopRunning = true;
+        stepPhysics();
+    }
+}
+
 function startPhysics() {
-    if (loopRunning) return;
     const list = views("SBIconView");
     if (!list || list.length === 0) return;
 
     bodies = [];
     for (const icon of list) {
-        // Считываем исходную позицию иконки на экране
         const rect = readRect(icon.frame());
+        // Пропускаем иконки дока и невидимых страниц, чтобы не улетали вниз
+        if (rect.y < 40 || rect.y > 670 || rect.x < -10 || rect.x > SCREEN_W) continue;
+
         bodies.push({
             icon: icon,
             origX: rect.x,
@@ -64,11 +68,11 @@ function startPhysics() {
             h: rect.h,
             x: 0,
             y: 0,
-            vx: (Math.random() - 0.5) * 2.5,
-            vy: (Math.random() - 0.5) * 1.5,
+            vx: (Math.random() - 0.5) * 3,
+            vy: (Math.random() - 0.5) * 2,
             angle: 0,
-            va: (Math.random() - 0.5) * 0.02,
-            delay: Math.floor(Math.random() * 25), // задержка старта до 0.2 сек
+            va: (Math.random() - 0.5) * 0.03,
+            delay: Math.floor(Math.random() * 12),
             dragging: false,
             lastTouchX: 0,
             lastTouchY: 0
@@ -76,25 +80,26 @@ function startPhysics() {
     }
 
     isFallen = true;
-    loopRunning = true;
     setHomeScrollEnabled(false);
-    stepPhysics();
+    wakeLoop();
 }
 
 function stepPhysics() {
     if (!loopRunning || !pref("enabled")) return;
 
+    let anyMoving = false; // отслеживаем, движется ли хоть одна иконка
+
     for (const b of bodies) {
         if (b.delay > 0) {
             b.delay--;
+            anyMoving = true;
             continue;
         }
 
-        // Расчёт точных допустимых смещений для конкретной иконки, чтобы она не вышла за экран
         const minX = MARGIN_X - b.origX;
         const maxX = (SCREEN_W - MARGIN_X - b.w) - b.origX;
         const minY = TOP_LIMIT - b.origY;
-        const maxY = (BOTTOM_LIMIT - b.h) - b.origY;
+        const maxY = Math.max(0, (FLOOR_LIMIT - b.h) - b.origY);
 
         if (!b.dragging) {
             b.vy += GRAVITY;
@@ -103,25 +108,22 @@ function stepPhysics() {
             b.y += b.vy;
             b.angle += b.va;
 
-            // Пол (нижняя граница экрана)
-            if (b.y > maxY) {
+            if (b.y >= maxY) {
                 b.y = maxY;
                 b.vy = -b.vy * BOUNCE;
-                b.vx *= 0.88;
-                b.va *= 0.7;
+                b.vx *= 0.85;
+                b.va *= 0.65;
 
-                if (Math.abs(b.vy) < 0.6) b.vy = 0;
-                if (Math.abs(b.vx) < 0.15) b.vx = 0;
-                if (Math.abs(b.va) < 0.005) b.va = 0;
+                if (Math.abs(b.vy) < 1.5) b.vy = 0;
+                if (Math.abs(b.vx) < 0.3) b.vx = 0;
+                if (Math.abs(b.va) < 0.01) b.va = 0;
             }
 
-            // Потолок (Dynamic Island)
             if (b.y < minY) {
                 b.y = minY;
                 b.vy = -b.vy * BOUNCE;
             }
 
-            // Левая и правая стенки экрана
             if (b.x < minX) {
                 b.x = minX;
                 b.vx = -b.vx * BOUNCE;
@@ -129,8 +131,12 @@ function stepPhysics() {
                 b.x = maxX;
                 b.vx = -b.vx * BOUNCE;
             }
+
+            if (b.vy !== 0 || b.vx !== 0 || b.y < maxY) {
+                anyMoving = true;
+            }
         } else {
-            // Пока держим пальцем — тоже не даём вытащить за пределы экрана
+            anyMoving = true;
             if (b.x < minX) b.x = minX;
             if (b.x > maxX) b.x = maxX;
             if (b.y < minY) b.y = minY;
@@ -142,8 +148,12 @@ function stepPhysics() {
         b.icon.setTransform_([cos, sin, -sin, cos, b.x, b.y]);
     }
 
-    // 120 FPS (8.3 мс)
-    after(FPS_DT, stepPhysics);
+    // Если все иконки легли на пол — полностью останавливаем цикл (0% нагрузки на CPU!)
+    if (anyMoving) {
+        after(FPS_DT, stepPhysics);
+    } else {
+        loopRunning = false;
+    }
 }
 
 function resetIcons() {
@@ -175,7 +185,7 @@ function getBody(icon) {
     return null;
 }
 
-// 1. Захват иконки пальцем
+// Захват иконки пальцем
 hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
     if (isFallen && pref("enabled")) {
         const b = getBody(self);
@@ -189,13 +199,14 @@ hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
             b.va = 0;
             b.lastTouchX = pt.x;
             b.lastTouchY = pt.y;
+            wakeLoop(); // будим физику только на время перетаскивания
             return;
         }
     }
     orig(touches, event);
 });
 
-// 2. Перемещение за пальцем в координатах окна
+// Перемещение за пальцем
 hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
     if (isFallen && pref("enabled")) {
         const b = getBody(self);
@@ -207,24 +218,26 @@ hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
 
             b.x += dx;
             b.y += dy;
-            b.vx = dx * 0.55; // импульс броска под 120 FPS
-            b.vy = dy * 0.55;
-            b.va = dx * 0.003;
+            b.vx = dx * 0.65;
+            b.vy = dy * 0.65;
+            b.va = dx * 0.004;
 
             b.lastTouchX = pt.x;
             b.lastTouchY = pt.y;
+            wakeLoop();
             return;
         }
     }
     orig(touches, event);
 });
 
-// 3. Отпускание пальца -> полёт по инерции
+// Отпускание пальца
 function releaseIcon(self, orig, touches, event) {
     if (isFallen && pref("enabled")) {
         const b = getBody(self);
         if (b && b.dragging) {
             b.dragging = false;
+            wakeLoop();
             return;
         }
     }
@@ -234,7 +247,7 @@ function releaseIcon(self, orig, touches, event) {
 hook("SBIconView", "touchesEnded:withEvent:", releaseIcon);
 hook("SBIconView", "touchesCancelled:withEvent:", releaseIcon);
 
-// Двойной тап по пустому месту экрана запускает падение или возвращает сетку
+// Двойной тап по пустому месту экрана
 function onBgTouch(self, orig, touches, event) {
     orig(touches, event);
     const now = Date.now();
