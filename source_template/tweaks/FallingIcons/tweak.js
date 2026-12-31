@@ -1,105 +1,84 @@
-// FallingIcons — безопасная физика (45 FPS с авто-сном) и точный пол над доком
+// FallingIcons — максимально безопасная версия с защитой от вылетов и утечек
 
 let bodies = [];
 let isFallen = false;
 let loopRunning = false;
+let runId = 0;
 let lastTapTime = 0;
+let lastMoveTime = 0;
 
-// Безопасные параметры (45 FPS вместо 120 FPS, чтобы не грузить SpringBoard)
-const FPS_DT = 0.022;
-const GRAVITY = 1.4;
+const FPS_DT = 0.033;     // плавные 30 FPS + полный авто-сон после падения
+const GRAVITY = 2.5;
 const BOUNCE = 0.4;
-const FRICTION = 0.96;
-
-// Границы экрана iPhone 17 (в поинтах)
-const SCREEN_W = 393;
-const MARGIN_X = 16;
-const TOP_LIMIT = 65;      // ниже Dynamic Island
-const FLOOR_LIMIT = 685;   // ровно над доком (ниже не провалится ни одна иконка)
+const FRICTION = 0.94;
+const MAX_DROP = 420;     // безопасная высота падения (не улетает за экран)
 
 function readPoint(pt) {
-    if (!pt) return { x: 0, y: 0 };
-    if (Array.isArray(pt)) return { x: Number(pt[0]) || 0, y: Number(pt[1]) || 0 };
-    return { x: Number(pt.x) || 0, y: Number(pt.y) || 0 };
-}
-
-function readRect(r) {
-    if (!r) return { x: 0, y: 0, w: 60, h: 60 };
-    if (Array.isArray(r)) {
-        const o = readPoint(r[0]);
-        const s = readPoint(r[1]);
-        return { x: o.x, y: o.y, w: s.x || 60, h: s.y || 60 };
+    if (!pt) return null;
+    if (Array.isArray(pt) && pt.length >= 2) {
+        const x = Number(pt[0]);
+        const y = Number(pt[1]);
+        return (Number.isFinite(x) && Number.isFinite(y)) ? { x, y } : null;
     }
-    const o = readPoint(r.origin);
-    const s = readPoint(r.size);
-    return { x: o.x, y: o.y, w: s.x || 60, h: s.y || 60 };
-}
-
-function setHomeScrollEnabled(enabled) {
-    const scrolls = views("SBIconScrollView");
-    if (!scrolls) return;
-    for (const sv of scrolls) {
-        sv.setScrollEnabled_(enabled ? 1 : 0);
+    if (typeof pt === "object") {
+        const x = Number(pt.x);
+        const y = Number(pt.y);
+        return (Number.isFinite(x) && Number.isFinite(y)) ? { x, y } : null;
     }
+    return null;
 }
 
 function wakeLoop() {
     if (!loopRunning && isFallen && pref("enabled")) {
         loopRunning = true;
-        stepPhysics();
+        runId++;
+        stepPhysics(runId);
     }
 }
 
 function startPhysics() {
-    const list = views("SBIconView");
+    let list = null;
+    try { list = views("SBIconView"); } catch (e) { return; }
     if (!list || list.length === 0) return;
 
+    runId++;
+    loopRunning = false;
     bodies = [];
-    for (const icon of list) {
-        const rect = readRect(icon.frame());
-        // Пропускаем иконки дока и невидимых страниц, чтобы не улетали вниз
-        if (rect.y < 40 || rect.y > 670 || rect.x < -10 || rect.x > SCREEN_W) continue;
 
+    for (const icon of list) {
+        if (!icon) continue;
         bodies.push({
             icon: icon,
-            origX: rect.x,
-            origY: rect.y,
-            w: rect.w,
-            h: rect.h,
             x: 0,
             y: 0,
-            vx: (Math.random() - 0.5) * 3,
-            vy: (Math.random() - 0.5) * 2,
+            vx: (Math.random() - 0.5) * 4,
+            vy: 0,
             angle: 0,
-            va: (Math.random() - 0.5) * 0.03,
-            delay: Math.floor(Math.random() * 12),
+            va: (Math.random() - 0.5) * 0.04,
+            delay: Math.floor(Math.random() * 8),
             dragging: false,
-            lastTouchX: 0,
-            lastTouchY: 0
+            lastX: null,
+            lastY: null
         });
     }
 
     isFallen = true;
-    setHomeScrollEnabled(false);
     wakeLoop();
 }
 
-function stepPhysics() {
-    if (!loopRunning || !pref("enabled")) return;
+function stepPhysics(currentRunId) {
+    if (currentRunId !== runId || !loopRunning || !pref("enabled")) return;
 
-    let anyMoving = false; // отслеживаем, движется ли хоть одна иконка
+    let anyMoving = false;
 
     for (const b of bodies) {
+        if (!b || !b.icon) continue;
+
         if (b.delay > 0) {
             b.delay--;
             anyMoving = true;
             continue;
         }
-
-        const minX = MARGIN_X - b.origX;
-        const maxX = (SCREEN_W - MARGIN_X - b.w) - b.origX;
-        const minY = TOP_LIMIT - b.origY;
-        const maxY = Math.max(0, (FLOOR_LIMIT - b.h) - b.origY);
 
         if (!b.dragging) {
             b.vy += GRAVITY;
@@ -108,60 +87,60 @@ function stepPhysics() {
             b.y += b.vy;
             b.angle += b.va;
 
-            if (b.y >= maxY) {
-                b.y = maxY;
+            if (b.y >= MAX_DROP) {
+                b.y = MAX_DROP;
                 b.vy = -b.vy * BOUNCE;
                 b.vx *= 0.85;
                 b.va *= 0.65;
 
-                if (Math.abs(b.vy) < 1.5) b.vy = 0;
-                if (Math.abs(b.vx) < 0.3) b.vx = 0;
-                if (Math.abs(b.va) < 0.01) b.va = 0;
+                if (Math.abs(b.vy) < 2.0) b.vy = 0;
+                if (Math.abs(b.vx) < 0.4) b.vx = 0;
+                if (Math.abs(b.va) < 0.015) b.va = 0;
             }
 
-            if (b.y < minY) {
-                b.y = minY;
-                b.vy = -b.vy * BOUNCE;
-            }
+            if (b.y < -80) { b.y = -80; b.vy = -b.vy * BOUNCE; }
+            if (b.x < -140) { b.x = -140; b.vx = -b.vx * BOUNCE; }
+            if (b.x > 140) { b.x = 140; b.vx = -b.vx * BOUNCE; }
 
-            if (b.x < minX) {
-                b.x = minX;
-                b.vx = -b.vx * BOUNCE;
-            } else if (b.x > maxX) {
-                b.x = maxX;
-                b.vx = -b.vx * BOUNCE;
-            }
-
-            if (b.vy !== 0 || b.vx !== 0 || b.y < maxY) {
+            if (b.vy !== 0 || b.vx !== 0 || b.y < MAX_DROP) {
                 anyMoving = true;
             }
         } else {
             anyMoving = true;
-            if (b.x < minX) b.x = minX;
-            if (b.x > maxX) b.x = maxX;
-            if (b.y < minY) b.y = minY;
-            if (b.y > maxY) b.y = maxY;
         }
+
+        if (!Number.isFinite(b.x)) b.x = 0;
+        if (!Number.isFinite(b.y)) b.y = 0;
+        if (!Number.isFinite(b.angle)) b.angle = 0;
 
         const cos = Math.cos(b.angle);
         const sin = Math.sin(b.angle);
-        b.icon.setTransform_([cos, sin, -sin, cos, b.x, b.y]);
+
+        try {
+            b.icon.setTransform_([cos, sin, -sin, cos, b.x, b.y]);
+        } catch (e) {
+            // Если иконка была выгружена системой — останавливаем цикл безопасно
+            loopRunning = false;
+            return;
+        }
     }
 
-    // Если все иконки легли на пол — полностью останавливаем цикл (0% нагрузки на CPU!)
     if (anyMoving) {
-        after(FPS_DT, stepPhysics);
+        after(FPS_DT, () => stepPhysics(currentRunId));
     } else {
         loopRunning = false;
     }
 }
 
 function resetIcons() {
+    runId++;
     loopRunning = false;
     isFallen = false;
-    setHomeScrollEnabled(true);
     for (const b of bodies) {
-        b.icon.setTransform_([1, 0, 0, 1, 0, 0]);
+        if (!b || !b.icon) continue;
+        try {
+            b.icon.setTransform_([1, 0, 0, 1, 0, 0]);
+        } catch (e) {}
     }
     bodies = [];
 }
@@ -180,66 +159,93 @@ function toggleGravity() {
 
 function getBody(icon) {
     for (const b of bodies) {
-        if (b.icon === icon) return b;
+        if (b && b.icon === icon) return b;
     }
     return null;
 }
 
-// Захват иконки пальцем
+function getScreenTouch(touches, iconView, body) {
+    try {
+        if (!touches || !iconView || !body) return null;
+        const touch = touches.anyObject();
+        if (!touch) return null;
+        const local = readPoint(touch.locationInView_(iconView));
+        if (!local) return null;
+        const cos = Math.cos(body.angle);
+        const sin = Math.sin(body.angle);
+        return {
+            x: body.x + (local.x * cos - local.y * sin),
+            y: body.y + (local.x * sin + local.y * cos)
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
 hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
-    if (isFallen && pref("enabled")) {
-        const b = getBody(self);
-        if (b) {
-            const touch = touches.anyObject();
-            const pt = readPoint(touch.locationInView_(self.window()));
-            b.dragging = true;
-            b.delay = 0;
-            b.vx = 0;
-            b.vy = 0;
-            b.va = 0;
-            b.lastTouchX = pt.x;
-            b.lastTouchY = pt.y;
-            wakeLoop(); // будим физику только на время перетаскивания
-            return;
-        }
+    if (!isFallen || !pref("enabled")) {
+        orig(touches, event);
+        return;
+    }
+    const b = getBody(self);
+    if (b) {
+        const pt = getScreenTouch(touches, self, b);
+        b.dragging = true;
+        b.delay = 0;
+        b.vx = 0;
+        b.vy = 0;
+        b.va = 0;
+        b.lastX = pt ? pt.x : null;
+        b.lastY = pt ? pt.y : null;
+        wakeLoop();
+        return;
     }
     orig(touches, event);
 });
 
-// Перемещение за пальцем
 hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
-    if (isFallen && pref("enabled")) {
-        const b = getBody(self);
-        if (b && b.dragging) {
-            const touch = touches.anyObject();
-            const pt = readPoint(touch.locationInView_(self.window()));
-            const dx = pt.x - b.lastTouchX;
-            const dy = pt.y - b.lastTouchY;
+    if (!isFallen || !pref("enabled")) {
+        orig(touches, event);
+        return;
+    }
+    const b = getBody(self);
+    if (b && b.dragging) {
+        const now = Date.now();
+        if (now - lastMoveTime < 25) return; // ограничиваем частоту опроса (макс. 40 раз/сек)
+        lastMoveTime = now;
 
-            b.x += dx;
-            b.y += dy;
-            b.vx = dx * 0.65;
-            b.vy = dy * 0.65;
-            b.va = dx * 0.004;
-
-            b.lastTouchX = pt.x;
-            b.lastTouchY = pt.y;
-            wakeLoop();
-            return;
+        const pt = getScreenTouch(touches, self, b);
+        if (pt && b.lastX !== null && b.lastY !== null) {
+            const dx = pt.x - b.lastX;
+            const dy = pt.y - b.lastY;
+            if (Number.isFinite(dx) && Number.isFinite(dy)) {
+                b.x += dx;
+                b.y += dy;
+                b.vx = dx * 0.75;
+                b.vy = dy * 0.75;
+                b.va = dx * 0.004;
+                b.lastX = pt.x;
+                b.lastY = pt.y;
+                wakeLoop();
+            }
         }
+        return;
     }
     orig(touches, event);
 });
 
-// Отпускание пальца
 function releaseIcon(self, orig, touches, event) {
-    if (isFallen && pref("enabled")) {
-        const b = getBody(self);
-        if (b && b.dragging) {
-            b.dragging = false;
-            wakeLoop();
-            return;
-        }
+    if (!isFallen || !pref("enabled")) {
+        orig(touches, event);
+        return;
+    }
+    const b = getBody(self);
+    if (b && b.dragging) {
+        b.dragging = false;
+        b.lastX = null;
+        b.lastY = null;
+        wakeLoop();
+        return;
     }
     orig(touches, event);
 }
@@ -247,7 +253,6 @@ function releaseIcon(self, orig, touches, event) {
 hook("SBIconView", "touchesEnded:withEvent:", releaseIcon);
 hook("SBIconView", "touchesCancelled:withEvent:", releaseIcon);
 
-// Двойной тап по пустому месту экрана
 function onBgTouch(self, orig, touches, event) {
     orig(touches, event);
     const now = Date.now();
@@ -265,4 +270,3 @@ hook("SBRootFolderView", "touchesEnded:withEvent:", onBgTouch);
 onSwitch(() => {
     if (!pref("enabled")) resetIcons();
 });
-
