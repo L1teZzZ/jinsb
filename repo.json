@@ -10,7 +10,7 @@
    "description": "Иконки рабочего стола падают вниз с небольшим поворотом, затем через 2.5 секунды возвращаются на место.",
    "section": "Home Screen",
    "file": "packages/com.34306.fallingicons-1.0.json",
-   "sha256": "1c1f363bd12934a8c664ec32c4f05a068f48861617a66b473511d0f8e2b42c3e"
+   "sha256": "c95b0034323c17b9aeae64ec4e3841cabb100f31c581396e5f6ad84253b6438b"
   },
   {
    "id": "com.example.hello",
