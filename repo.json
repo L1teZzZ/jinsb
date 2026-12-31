@@ -1,0 +1,28 @@
+{
+ "name": "My Source",
+ "description": "What this source offers.",
+ "packages": [
+  {
+   "id": "com.34306.fallingicons",
+   "name": "FallingIcons",
+   "version": "1.0",
+   "author": "34306",
+   "description": "Иконки рабочего стола падают вниз с небольшим поворотом, затем через 2.5 секунды возвращаются на место.",
+   "section": "Home Screen",
+   "file": "packages/com.34306.fallingicons-1.0.json",
+   "sha256": "1c1f363bd12934a8c664ec32c4f05a068f48861617a66b473511d0f8e2b42c3e"
+  },
+  {
+   "id": "com.example.hello",
+   "name": "Hello",
+   "version": "1.0",
+   "author": "You",
+   "description": "One line that says what the tweak does.",
+   "section": "Examples",
+   "file": "packages/com.example.hello-1.0.json",
+   "sha256": "47f9d38f27701b0e42543ebd1418389ac645779b69ffbfec2e72b549ab41949c",
+   "icon": "icons/com.example.hello.png"
+  }
+ ],
+ "icon": "icon.png"
+}
