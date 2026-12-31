@@ -1,4 +1,4 @@
-// FallingIcons — максимально безопасная версия с защитой от вылетов и утечек
+// FallingIcons — индивидуальный пол для каждого ряда (по center()) + перетаскивание/подброс
 
 let bodies = [];
 let isFallen = false;
@@ -7,11 +7,11 @@ let runId = 0;
 let lastTapTime = 0;
 let lastMoveTime = 0;
 
-const FPS_DT = 0.033;     // плавные 30 FPS + полный авто-сон после падения
-const GRAVITY = 2.5;
-const BOUNCE = 0.4;
+const FPS_DT = 0.033;
+const GRAVITY = 2.4;
+const BOUNCE = 0.42;
 const FRICTION = 0.94;
-const MAX_DROP = 420;     // безопасная высота падения (не улетает за экран)
+const FLOOR_SCREEN_Y = 670; // уровень пола на экране (ровно над доком)
 
 function readPoint(pt) {
     if (!pt) return null;
@@ -47,8 +47,23 @@ function startPhysics() {
 
     for (const icon of list) {
         if (!icon) continue;
+
+        // Безопасно узнаём начальную Y-координату центра каждой иконки/виджета
+        let startY = 300;
+        try {
+            const c = readPoint(icon.center());
+            if (c) startY = c.y;
+        } catch (e) {}
+
+        // Пропускаем иконки, которые уже лежат в доке (у них startY > 710)
+        if (startY > 710) continue;
+
+        // Индивидуальный запас падения до пола для каждого ряда!
+        const individualMaxDrop = Math.max(20, FLOOR_SCREEN_Y - startY);
+
         bodies.push({
             icon: icon,
+            maxDrop: individualMaxDrop,
             x: 0,
             y: 0,
             vx: (Math.random() - 0.5) * 4,
@@ -87,8 +102,9 @@ function stepPhysics(currentRunId) {
             b.y += b.vy;
             b.angle += b.va;
 
-            if (b.y >= MAX_DROP) {
-                b.y = MAX_DROP;
+            // Индивидуальный пол для каждой иконки (ни одна не улетит ниже дока)
+            if (b.y >= b.maxDrop) {
+                b.y = b.maxDrop;
                 b.vy = -b.vy * BOUNCE;
                 b.vx *= 0.85;
                 b.va *= 0.65;
@@ -98,11 +114,11 @@ function stepPhysics(currentRunId) {
                 if (Math.abs(b.va) < 0.015) b.va = 0;
             }
 
-            if (b.y < -80) { b.y = -80; b.vy = -b.vy * BOUNCE; }
+            if (b.y < -150) { b.y = -150; b.vy = -b.vy * BOUNCE; }
             if (b.x < -140) { b.x = -140; b.vx = -b.vx * BOUNCE; }
             if (b.x > 140) { b.x = 140; b.vx = -b.vx * BOUNCE; }
 
-            if (b.vy !== 0 || b.vx !== 0 || b.y < MAX_DROP) {
+            if (b.vy !== 0 || b.vx !== 0 || b.y < b.maxDrop) {
                 anyMoving = true;
             }
         } else {
@@ -119,7 +135,6 @@ function stepPhysics(currentRunId) {
         try {
             b.icon.setTransform_([cos, sin, -sin, cos, b.x, b.y]);
         } catch (e) {
-            // Если иконка была выгружена системой — останавливаем цикл безопасно
             loopRunning = false;
             return;
         }
@@ -164,11 +179,22 @@ function getBody(icon) {
     return null;
 }
 
+// Получаем палец из NSSet или NSArray безопасно
+function extractTouch(touches) {
+    if (!touches) return null;
+    try {
+        const arr = touches.allObjects ? touches.allObjects() : touches;
+        if (arr && arr.count && arr.count() > 0) return arr.objectAtIndex_(0);
+        if (Array.isArray(arr) && arr.length > 0) return arr[0];
+        if (touches.anyObject) return touches.anyObject();
+    } catch (e) {}
+    return null;
+}
+
 function getScreenTouch(touches, iconView, body) {
     try {
-        if (!touches || !iconView || !body) return null;
-        const touch = touches.anyObject();
-        if (!touch) return null;
+        const touch = extractTouch(touches);
+        if (!touch || !iconView || !body) return null;
         const local = readPoint(touch.locationInView_(iconView));
         if (!local) return null;
         const cos = Math.cos(body.angle);
@@ -182,6 +208,7 @@ function getScreenTouch(touches, iconView, body) {
     }
 }
 
+// Захват иконки пальцем
 hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
     if (!isFallen || !pref("enabled")) {
         orig(touches, event);
@@ -193,8 +220,8 @@ hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
         b.dragging = true;
         b.delay = 0;
         b.vx = 0;
-        b.vy = 0;
-        b.va = 0;
+        b.vy = -14; // если палец просто коснулся, иконка сразу реагирует подскоком
+        b.va = (Math.random() - 0.5) * 0.12;
         b.lastX = pt ? pt.x : null;
         b.lastY = pt ? pt.y : null;
         wakeLoop();
@@ -203,6 +230,7 @@ hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
     orig(touches, event);
 });
 
+// Перемещение пальцем
 hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
     if (!isFallen || !pref("enabled")) {
         orig(touches, event);
@@ -211,7 +239,7 @@ hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
     const b = getBody(self);
     if (b && b.dragging) {
         const now = Date.now();
-        if (now - lastMoveTime < 25) return; // ограничиваем частоту опроса (макс. 40 раз/сек)
+        if (now - lastMoveTime < 25) return;
         lastMoveTime = now;
 
         const pt = getScreenTouch(touches, self, b);
@@ -221,9 +249,9 @@ hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
             if (Number.isFinite(dx) && Number.isFinite(dy)) {
                 b.x += dx;
                 b.y += dy;
-                b.vx = dx * 0.75;
-                b.vy = dy * 0.75;
-                b.va = dx * 0.004;
+                b.vx = dx * 0.8;
+                b.vy = dy * 0.8;
+                b.va = dx * 0.005;
                 b.lastX = pt.x;
                 b.lastY = pt.y;
                 wakeLoop();
