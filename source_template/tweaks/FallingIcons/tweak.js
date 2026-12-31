@@ -1,17 +1,20 @@
-// FallingIcons — индивидуальный пол для каждого ряда (по center()) + перетаскивание/подброс
+// FallingIcons — без падения иконок дока + мгновенный подброс/перетаскивание через hitTest
 
 let bodies = [];
 let isFallen = false;
 let loopRunning = false;
 let runId = 0;
 let lastTapTime = 0;
-let lastMoveTime = 0;
+let lastHitTime = 0;
+let activeBody = null;
+let activeLastX = null;
+let activeLastY = null;
 
 const FPS_DT = 0.033;
 const GRAVITY = 2.4;
-const BOUNCE = 0.42;
+const BOUNCE = 0.45;
 const FRICTION = 0.94;
-const FLOOR_SCREEN_Y = 670; // уровень пола на экране (ровно над доком)
+const FLOOR_SCREEN_Y = 665; // пол ровно над доком
 
 function readPoint(pt) {
     if (!pt) return null;
@@ -48,17 +51,21 @@ function startPhysics() {
     for (const icon of list) {
         if (!icon) continue;
 
-        // Безопасно узнаём начальную Y-координату центра каждой иконки/виджета
+        // 1. Отсеиваем иконки дока и папок по их расположению (location)
+        let loc = "";
+        try { loc = String(icon.location()); } catch (e) {}
+        if (loc.includes("Dock") || loc.includes("Folder")) continue;
+
+        // 2. Узнаём начальную высоту центра на рабочем столе
         let startY = 300;
         try {
             const c = readPoint(icon.center());
             if (c) startY = c.y;
         } catch (e) {}
 
-        // Пропускаем иконки, которые уже лежат в доке (у них startY > 710)
-        if (startY > 710) continue;
+        // Дополнительная страховка: если startY < 55 (контейнер дока), пропускаем
+        if (startY < 55 || startY > 700) continue;
 
-        // Индивидуальный запас падения до пола для каждого ряда!
         const individualMaxDrop = Math.max(20, FLOOR_SCREEN_Y - startY);
 
         bodies.push({
@@ -71,9 +78,7 @@ function startPhysics() {
             angle: 0,
             va: (Math.random() - 0.5) * 0.04,
             delay: Math.floor(Math.random() * 8),
-            dragging: false,
-            lastX: null,
-            lastY: null
+            dragging: false
         });
     }
 
@@ -102,7 +107,6 @@ function stepPhysics(currentRunId) {
             b.y += b.vy;
             b.angle += b.va;
 
-            // Индивидуальный пол для каждой иконки (ни одна не улетит ниже дока)
             if (b.y >= b.maxDrop) {
                 b.y = b.maxDrop;
                 b.vy = -b.vy * BOUNCE;
@@ -151,6 +155,7 @@ function resetIcons() {
     runId++;
     loopRunning = false;
     isFallen = false;
+    activeBody = null;
     for (const b of bodies) {
         if (!b || !b.icon) continue;
         try {
@@ -179,108 +184,30 @@ function getBody(icon) {
     return null;
 }
 
-// Получаем палец из NSSet или NSArray безопасно
-function extractTouch(touches) {
-    if (!touches) return null;
-    try {
-        const arr = touches.allObjects ? touches.allObjects() : touches;
-        if (arr && arr.count && arr.count() > 0) return arr.objectAtIndex_(0);
-        if (Array.isArray(arr) && arr.length > 0) return arr[0];
-        if (touches.anyObject) return touches.anyObject();
-    } catch (e) {}
-    return null;
-}
-
-function getScreenTouch(touches, iconView, body) {
-    try {
-        const touch = extractTouch(touches);
-        if (!touch || !iconView || !body) return null;
-        const local = readPoint(touch.locationInView_(iconView));
-        if (!local) return null;
-        const cos = Math.cos(body.angle);
-        const sin = Math.sin(body.angle);
-        return {
-            x: body.x + (local.x * cos - local.y * sin),
-            y: body.y + (local.x * sin + local.y * cos)
-        };
-    } catch (e) {
-        return null;
-    }
-}
-
-// Захват иконки пальцем
-hook("SBIconView", "touchesBegan:withEvent:", (self, orig, touches, event) => {
-    if (!isFallen || !pref("enabled")) {
-        orig(touches, event);
-        return;
-    }
-    const b = getBody(self);
-    if (b) {
-        const pt = getScreenTouch(touches, self, b);
-        b.dragging = true;
-        b.delay = 0;
-        b.vx = 0;
-        b.vy = -14; // если палец просто коснулся, иконка сразу реагирует подскоком
-        b.va = (Math.random() - 0.5) * 0.12;
-        b.lastX = pt ? pt.x : null;
-        b.lastY = pt ? pt.y : null;
-        wakeLoop();
-        return;
-    }
-    orig(touches, event);
-});
-
-// Перемещение пальцем
-hook("SBIconView", "touchesMoved:withEvent:", (self, orig, touches, event) => {
-    if (!isFallen || !pref("enabled")) {
-        orig(touches, event);
-        return;
-    }
-    const b = getBody(self);
-    if (b && b.dragging) {
-        const now = Date.now();
-        if (now - lastMoveTime < 25) return;
-        lastMoveTime = now;
-
-        const pt = getScreenTouch(touches, self, b);
-        if (pt && b.lastX !== null && b.lastY !== null) {
-            const dx = pt.x - b.lastX;
-            const dy = pt.y - b.lastY;
-            if (Number.isFinite(dx) && Number.isFinite(dy)) {
-                b.x += dx;
-                b.y += dy;
-                b.vx = dx * 0.8;
-                b.vy = dy * 0.8;
-                b.va = dx * 0.005;
-                b.lastX = pt.x;
-                b.lastY = pt.y;
+// Перехватываем касание прямо на этапе hitTest (срабатывает раньше всех системных жестов!)
+hook("SBIconView", "hitTest:withEvent:", (self, orig, point, event) => {
+    const hit = orig(point, event);
+    if (isFallen && pref("enabled") && hit) {
+        const b = getBody(self);
+        if (b) {
+            const now = Date.now();
+            // Защита от двойного срабатывания hitTest за одно касание (iOS вызывает его дважды)
+            if (now - lastHitTime > 120) {
+                lastHitTime = now;
+                b.delay = 0;
+                b.vy = -22 - Math.random() * 6; // мощный подброс вверх при касании!
+                b.vx = (Math.random() - 0.5) * 14; // случайный отскок влево или вправо
+                b.va = (Math.random() - 0.5) * 0.25; // вращение в воздухе
                 wakeLoop();
             }
+            // Возвращаем null, чтобы при нажатии на упавшую иконку не открывалось приложение
+            return null;
         }
-        return;
     }
-    orig(touches, event);
+    return hit;
 });
 
-function releaseIcon(self, orig, touches, event) {
-    if (!isFallen || !pref("enabled")) {
-        orig(touches, event);
-        return;
-    }
-    const b = getBody(self);
-    if (b && b.dragging) {
-        b.dragging = false;
-        b.lastX = null;
-        b.lastY = null;
-        wakeLoop();
-        return;
-    }
-    orig(touches, event);
-}
-
-hook("SBIconView", "touchesEnded:withEvent:", releaseIcon);
-hook("SBIconView", "touchesCancelled:withEvent:", releaseIcon);
-
+// Двойной тап по пустому месту экрана запускает или возвращает сетку
 function onBgTouch(self, orig, touches, event) {
     orig(touches, event);
     const now = Date.now();
