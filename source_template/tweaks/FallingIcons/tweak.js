@@ -1,20 +1,20 @@
-// FallingIcons — без падения иконок дока + мгновенный подброс/перетаскивание через hitTest
+// FallingIcons — 100% безопасный код: без дока и соседних страниц, с перетаскиванием и броском пальцем
 
 let bodies = [];
 let isFallen = false;
 let loopRunning = false;
 let runId = 0;
 let lastTapTime = 0;
-let lastHitTime = 0;
-let activeBody = null;
-let activeLastX = null;
-let activeLastY = null;
+let lastMoveTime = 0;
+let draggedBody = null;
+let dragLastX = 0;
+let dragLastY = 0;
 
-const FPS_DT = 0.033;
+const FPS_DT = 0.033;      // безопасные 30 FPS + авто-сон после остановки
 const GRAVITY = 2.4;
 const BOUNCE = 0.45;
 const FRICTION = 0.94;
-const FLOOR_SCREEN_Y = 665; // пол ровно над доком
+const FLOOR_Y = 665;       // пол ровно над доком (ниже не провалится)
 
 function readPoint(pt) {
     if (!pt) return null;
@@ -46,39 +46,40 @@ function startPhysics() {
 
     runId++;
     loopRunning = false;
+    draggedBody = null;
     bodies = [];
 
     for (const icon of list) {
         if (!icon) continue;
 
-        // 1. Отсеиваем иконки дока и папок по их расположению (location)
-        let loc = "";
-        try { loc = String(icon.location()); } catch (e) {}
-        if (loc.includes("Dock") || loc.includes("Folder")) continue;
-
-        // 2. Узнаём начальную высоту центра на рабочем столе
+        let startX = 196;
         let startY = 300;
         try {
             const c = readPoint(icon.center());
-            if (c) startY = c.y;
-        } catch (e) {}
+            if (!c) continue;
+            startX = c.x;
+            startY = c.y;
+        } catch (e) {
+            continue;
+        }
 
-        // Дополнительная страховка: если startY < 55 (контейнер дока), пропускаем
-        if (startY < 55 || startY > 700) continue;
+        // Берём только иконки/виджеты текущего экрана (исключаем док и соседние страницы)
+        if (startX < 0 || startX > 393 || startY < 100 || startY > 700) continue;
 
-        const individualMaxDrop = Math.max(20, FLOOR_SCREEN_Y - startY);
+        const maxDrop = Math.max(20, FLOOR_Y - startY);
 
         bodies.push({
             icon: icon,
-            maxDrop: individualMaxDrop,
+            origX: startX,
+            origY: startY,
+            maxDrop: maxDrop,
             x: 0,
             y: 0,
             vx: (Math.random() - 0.5) * 4,
             vy: 0,
             angle: 0,
             va: (Math.random() - 0.5) * 0.04,
-            delay: Math.floor(Math.random() * 8),
-            dragging: false
+            delay: Math.floor(Math.random() * 8)
         });
     }
 
@@ -100,13 +101,14 @@ function stepPhysics(currentRunId) {
             continue;
         }
 
-        if (!b.dragging) {
+        if (draggedBody !== b) {
             b.vy += GRAVITY;
             b.vx *= FRICTION;
             b.x += b.vx;
             b.y += b.vy;
             b.angle += b.va;
 
+            // Пол над доком
             if (b.y >= b.maxDrop) {
                 b.y = b.maxDrop;
                 b.vy = -b.vy * BOUNCE;
@@ -118,9 +120,14 @@ function stepPhysics(currentRunId) {
                 if (Math.abs(b.va) < 0.015) b.va = 0;
             }
 
-            if (b.y < -150) { b.y = -150; b.vy = -b.vy * BOUNCE; }
-            if (b.x < -140) { b.x = -140; b.vx = -b.vx * BOUNCE; }
-            if (b.x > 140) { b.x = 140; b.vx = -b.vx * BOUNCE; }
+            // Потолок и боковые края экрана (считаем от исходной позиции иконки)
+            const minX = 35 - b.origX;
+            const maxX = 358 - b.origX;
+            const minY = 75 - b.origY;
+
+            if (b.y < minY) { b.y = minY; b.vy = -b.vy * BOUNCE; }
+            if (b.x < minX) { b.x = minX; b.vx = -b.vx * BOUNCE; }
+            if (b.x > maxX) { b.x = maxX; b.vx = -b.vx * BOUNCE; }
 
             if (b.vy !== 0 || b.vx !== 0 || b.y < b.maxDrop) {
                 anyMoving = true;
@@ -155,7 +162,7 @@ function resetIcons() {
     runId++;
     loopRunning = false;
     isFallen = false;
-    activeBody = null;
+    draggedBody = null;
     for (const b of bodies) {
         if (!b || !b.icon) continue;
         try {
@@ -177,39 +184,93 @@ function toggleGravity() {
     }
 }
 
-function getBody(icon) {
-    for (const b of bodies) {
-        if (b && b.icon === icon) return b;
+// Безопасное чтение координат пальца относительно контейнера рабочего стола
+function getTouchXY(touches, view) {
+    try {
+        if (!touches || !view) return null;
+        const t = touches.anyObject();
+        if (!t) return null;
+        return readPoint(t.locationInView_(view));
+    } catch (e) {
+        return null;
     }
-    return null;
 }
 
-// Перехватываем касание прямо на этапе hitTest (срабатывает раньше всех системных жестов!)
-hook("SBIconView", "hitTest:withEvent:", (self, orig, point, event) => {
-    const hit = orig(point, event);
-    if (isFallen && pref("enabled") && hit) {
-        const b = getBody(self);
-        if (b) {
-            const now = Date.now();
-            // Защита от двойного срабатывания hitTest за одно касание (iOS вызывает его дважды)
-            if (now - lastHitTime > 120) {
-                lastHitTime = now;
-                b.delay = 0;
-                b.vy = -22 - Math.random() * 6; // мощный подброс вверх при касании!
-                b.vx = (Math.random() - 0.5) * 14; // случайный отскок влево или вправо
-                b.va = (Math.random() - 0.5) * 0.25; // вращение в воздухе
-                wakeLoop();
-            }
-            // Возвращаем null, чтобы при нажатии на упавшую иконку не открывалось приложение
-            return null;
+// Ищем упавшую иконку/виджет под пальцем
+function findBodyAt(px, py) {
+    let best = null;
+    let bestDist = 75; // радиус захвата (захватывает и иконки, и крупные виджеты)
+    for (const b of bodies) {
+        if (!b) continue;
+        const curX = b.origX + b.x;
+        const curY = b.origY + b.y;
+        const dx = px - curX;
+        const dy = py - curY;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = b;
         }
     }
-    return hit;
-});
+    return best;
+}
 
-// Двойной тап по пустому месту экрана запускает или возвращает сетку
-function onBgTouch(self, orig, touches, event) {
+function handleBegan(self, orig, touches, event) {
     orig(touches, event);
+    if (!isFallen || !pref("enabled")) return;
+
+    const pt = getTouchXY(touches, self);
+    if (!pt) return;
+
+    const hit = findBodyAt(pt.x, pt.y);
+    if (hit) {
+        draggedBody = hit;
+        hit.delay = 0;
+        hit.vx = 0;
+        hit.vy = 0;
+        hit.va = 0;
+        dragLastX = pt.x;
+        dragLastY = pt.y;
+        wakeLoop();
+    }
+}
+
+function handleMoved(self, orig, touches, event) {
+    orig(touches, event);
+    if (!isFallen || !draggedBody || !pref("enabled")) return;
+
+    const now = Date.now();
+    if (now - lastMoveTime < 30) return; // не чаще ~33 раз в секунду
+    lastMoveTime = now;
+
+    const pt = getTouchXY(touches, self);
+    if (!pt) return;
+
+    const dx = pt.x - dragLastX;
+    const dy = pt.y - dragLastY;
+    if (Number.isFinite(dx) && Number.isFinite(dy)) {
+        draggedBody.x += dx;
+        draggedBody.y += dy;
+        draggedBody.vx = dx * 0.85; // импульс для броска
+        draggedBody.vy = dy * 0.85;
+        draggedBody.va = dx * 0.004;
+        dragLastX = pt.x;
+        dragLastY = pt.y;
+        wakeLoop();
+    }
+}
+
+function handleEnded(self, orig, touches, event) {
+    orig(touches, event);
+
+    // Если отпустили палец после перетаскивания иконки — запускаем её в полёт
+    if (draggedBody) {
+        draggedBody = null;
+        wakeLoop();
+        return;
+    }
+
+    // Двойной тап по пустому месту экрана
     const now = Date.now();
     if (now - lastTapTime < 350) {
         lastTapTime = 0;
@@ -219,8 +280,10 @@ function onBgTouch(self, orig, touches, event) {
     }
 }
 
-hook("SBIconScrollView", "touchesEnded:withEvent:", onBgTouch);
-hook("SBRootFolderView", "touchesEnded:withEvent:", onBgTouch);
+hook("SBRootFolderView", "touchesBegan:withEvent:", handleBegan);
+hook("SBRootFolderView", "touchesMoved:withEvent:", handleMoved);
+hook("SBRootFolderView", "touchesEnded:withEvent:", handleEnded);
+hook("SBRootFolderView", "touchesCancelled:withEvent:", handleEnded);
 
 onSwitch(() => {
     if (!pref("enabled")) resetIcons();
