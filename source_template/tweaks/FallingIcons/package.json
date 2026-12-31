@@ -1,0 +1,16 @@
+{
+  "id": "com.34306.fallingicons",
+  "name": "FallingIcons",
+  "version": "1.0",
+  "author": "34306",
+  "section": "Home Screen",
+  "description": "Иконки рабочего стола падают вниз с небольшим поворотом, затем через 2.5 секунды возвращаются на место.",
+  "prefs": [
+    {
+      "key": "enabled",
+      "title": "Включить падение иконок",
+      "kind": "switch",
+      "default": true
+    }
+  ]
+}
