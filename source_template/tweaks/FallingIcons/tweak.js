@@ -1,4 +1,4 @@
-// FallingIcons — 100% безопасный код: без дока и соседних страниц, с перетаскиванием и броском пальцем
+// FallingIcons — проверенный код: без дока, с защитой от двойного срабатывания и свайпа страниц
 
 let bodies = [];
 let isFallen = false;
@@ -14,7 +14,7 @@ const FPS_DT = 0.033;      // безопасные 30 FPS + авто-сон по
 const GRAVITY = 2.4;
 const BOUNCE = 0.45;
 const FRICTION = 0.94;
-const FLOOR_Y = 665;       // пол ровно над доком (ниже не провалится)
+const FLOOR_Y = 665;       // пол ровно над доком
 
 function readPoint(pt) {
     if (!pt) return null;
@@ -108,7 +108,6 @@ function stepPhysics(currentRunId) {
             b.y += b.vy;
             b.angle += b.va;
 
-            // Пол над доком
             if (b.y >= b.maxDrop) {
                 b.y = b.maxDrop;
                 b.vy = -b.vy * BOUNCE;
@@ -120,7 +119,6 @@ function stepPhysics(currentRunId) {
                 if (Math.abs(b.va) < 0.015) b.va = 0;
             }
 
-            // Потолок и боковые края экрана (считаем от исходной позиции иконки)
             const minX = 35 - b.origX;
             const maxX = 358 - b.origX;
             const minY = 75 - b.origY;
@@ -184,7 +182,6 @@ function toggleGravity() {
     }
 }
 
-// Безопасное чтение координат пальца относительно контейнера рабочего стола
 function getTouchXY(touches, view) {
     try {
         if (!touches || !view) return null;
@@ -196,10 +193,9 @@ function getTouchXY(touches, view) {
     }
 }
 
-// Ищем упавшую иконку/виджет под пальцем
 function findBodyAt(px, py) {
     let best = null;
-    let bestDist = 75; // радиус захвата (захватывает и иконки, и крупные виджеты)
+    let bestDist = 75;
     for (const b of bodies) {
         if (!b) continue;
         const curX = b.origX + b.x;
@@ -216,69 +212,77 @@ function findBodyAt(px, py) {
 }
 
 function handleBegan(self, orig, touches, event) {
-    orig(touches, event);
-    if (!isFallen || !pref("enabled")) return;
-
-    const pt = getTouchXY(touches, self);
-    if (!pt) return;
-
-    const hit = findBodyAt(pt.x, pt.y);
-    if (hit) {
-        draggedBody = hit;
-        hit.delay = 0;
-        hit.vx = 0;
-        hit.vy = 0;
-        hit.va = 0;
-        dragLastX = pt.x;
-        dragLastY = pt.y;
-        wakeLoop();
+    if (isFallen && pref("enabled")) {
+        const pt = getTouchXY(touches, self);
+        if (pt) {
+            const hit = findBodyAt(pt.x, pt.y);
+            if (hit) {
+                draggedBody = hit;
+                hit.delay = 0;
+                hit.vx = 0;
+                hit.vy = 0;
+                hit.va = 0;
+                dragLastX = pt.x;
+                dragLastY = pt.y;
+                wakeLoop();
+                return; // не передаём в orig, чтобы не запускалось перелистывание страниц
+            }
+        }
     }
+    orig(touches, event);
 }
 
 function handleMoved(self, orig, touches, event) {
-    orig(touches, event);
-    if (!isFallen || !draggedBody || !pref("enabled")) return;
+    if (isFallen && draggedBody && pref("enabled")) {
+        const now = Date.now();
+        if (now - lastMoveTime < 30) return;
+        lastMoveTime = now;
 
-    const now = Date.now();
-    if (now - lastMoveTime < 30) return; // не чаще ~33 раз в секунду
-    lastMoveTime = now;
-
-    const pt = getTouchXY(touches, self);
-    if (!pt) return;
-
-    const dx = pt.x - dragLastX;
-    const dy = pt.y - dragLastY;
-    if (Number.isFinite(dx) && Number.isFinite(dy)) {
-        draggedBody.x += dx;
-        draggedBody.y += dy;
-        draggedBody.vx = dx * 0.85; // импульс для броска
-        draggedBody.vy = dy * 0.85;
-        draggedBody.va = dx * 0.004;
-        dragLastX = pt.x;
-        dragLastY = pt.y;
-        wakeLoop();
+        const pt = getTouchXY(touches, self);
+        if (pt) {
+            const dx = pt.x - dragLastX;
+            const dy = pt.y - dragLastY;
+            if (Number.isFinite(dx) && Number.isFinite(dy)) {
+                draggedBody.x += dx;
+                draggedBody.y += dy;
+                draggedBody.vx = dx * 0.85;
+                draggedBody.vy = dy * 0.85;
+                draggedBody.va = dx * 0.004;
+                dragLastX = pt.x;
+                dragLastY = pt.y;
+                wakeLoop();
+            }
+        }
+        return; // блокируем свайп страниц во время перетаскивания иконки
     }
+    orig(touches, event);
 }
 
 function handleEnded(self, orig, touches, event) {
-    orig(touches, event);
-
-    // Если отпустили палец после перетаскивания иконки — запускаем её в полёт
     if (draggedBody) {
         draggedBody = null;
         wakeLoop();
+        orig(touches, event);
         return;
     }
 
-    // Двойной тап по пустому месту экрана
+    orig(touches, event);
+
     const now = Date.now();
-    if (now - lastTapTime < 350) {
+    const diff = now - lastTapTime;
+    // Защита (diff > 60 мс), чтобы два хука не приняли 1 палец за двойной тап
+    if (diff > 60 && diff < 350) {
         lastTapTime = 0;
         toggleGravity();
-    } else {
+    } else if (diff >= 350) {
         lastTapTime = now;
     }
 }
+
+hook("SBIconScrollView", "touchesBegan:withEvent:", handleBegan);
+hook("SBIconScrollView", "touchesMoved:withEvent:", handleMoved);
+hook("SBIconScrollView", "touchesEnded:withEvent:", handleEnded);
+hook("SBIconScrollView", "touchesCancelled:withEvent:", handleEnded);
 
 hook("SBRootFolderView", "touchesBegan:withEvent:", handleBegan);
 hook("SBRootFolderView", "touchesMoved:withEvent:", handleMoved);
